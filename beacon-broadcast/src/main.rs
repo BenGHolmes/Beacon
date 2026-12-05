@@ -11,7 +11,7 @@ use defmt_rtt as _;
 use embedded_hal::pwm::SetDutyCycle;
 use panic_probe as _;
 
-use rp_pico as bsp;
+use rp_pico::{self as bsp, hal::gpio::bank0::Gpio9};
 
 use bsp::hal::{
     clocks::Clock,
@@ -25,16 +25,17 @@ use bsp::hal::{
     xosc::setup_xosc_blocking,
 };
 
-/// 12 MHz ÷ 2 = 6 MHz reference × 209 = 1254 MHz VCO, ÷7 ÷2 = 89.571 MHz
-/// PWM period 196 → 456,997.08 Hz
+/// 12 MHz ÷ 2 = 6 MHz reference × 147 = 882 MHz VCO, ÷ 5 ÷ 2 = 88.2 MHz system clock.
+/// (Post-divider 7 would give a closer match, but rp2040-hal rejects it: it allows 1–6.)
 const BEACON_PLL: PLLConfig = PLLConfig {
-    vco_freq: HertzU32::MHz(1254), // voltage controlled oscillator
+    vco_freq: HertzU32::MHz(882),
     refdiv: 2,
-    post_div1: 7,
+    post_div1: 5,
     post_div2: 2,
 };
 
-const PWM_TOP: u16 = 195; // 196 counts per period -> 89.5714 MHz / 196 = 456,997.08 Hz
+/// 193 counts per period: 88.2 MHz ÷ 193 = 456,994.82 Hz.
+const PWM_TOP: u16 = 192;
 
 pub struct Carrier {
     pwm: Slice<Pwm4, FreeRunning>,
@@ -43,11 +44,13 @@ pub struct Carrier {
 impl Carrier {
     pub fn new(
         mut pwm: Slice<Pwm4, FreeRunning>,
-        pin: Pin<Gpio25, FunctionNull, PullDown>,
+        led_pin: Pin<Gpio25, FunctionNull, PullDown>,
+        probe_pin: Pin<Gpio9, FunctionNull, PullDown>,
     ) -> Self {
         pwm.set_div_int(1);
         pwm.set_top(PWM_TOP);
-        pwm.channel_b.output_to(pin);
+        pwm.channel_b.output_to(led_pin);
+        pwm.channel_b.output_to(probe_pin);
 
         let mut carrier = Carrier { pwm };
         carrier.off(); // Set to known state before enabling
@@ -125,7 +128,7 @@ impl Board {
         );
         let slices = bsp::hal::pwm::Slices::new(pac.PWM, &mut pac.RESETS);
 
-        let carrier = Carrier::new(slices.pwm4, pins.led);
+        let carrier = Carrier::new(slices.pwm4, pins.led, pins.gpio9);
 
         // Reset the chip if the main loop ever stops feeding the watchdog, so a hang can't leave the carrier stuck on.
         watchdog.pause_on_debug(true);
